@@ -22,6 +22,12 @@ struct ScreenshotSyncApp: App {
     }
 
     var body: some Scene {
+        // Keep the scene action available even after the last window closes.
+        appDelegate.openWindow = openWindow
+        return scenes
+    }
+
+    @SceneBuilder private var scenes: some Scene {
         Window(windowTitle, id: "inbox") {
             GalleryView(model: model, capture: capture)
                 .frame(minWidth: 660, minHeight: 515)
@@ -43,10 +49,7 @@ struct ScreenshotSyncApp: App {
 
         MenuBarExtra(displayName, systemImage: model.status.isRunning ? "tray.and.arrow.down.fill" : "tray") {
             Text(model.status.label)
-            Button("显示 \(displayName)") {
-                openWindow(id: "inbox")
-                NSApp.activate(ignoringOtherApps: true)
-            }
+            Button("显示 \(displayName)", action: appDelegate.showGallery)
             Button(model.status.isRunning ? "暂停接收" : "开启接收", action: model.toggleReceiver)
                 .disabled(!model.status.canToggle)
             Button("打开截图文件夹", action: model.openFolder)
@@ -64,6 +67,21 @@ struct ScreenshotSyncApp: App {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var openWindow: OpenWindowAction?
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard openWindow != nil, sender.modalWindow == nil else { return true }
+        showGallery()
+        return false
+    }
+
+    func showGallery() {
+        NSApp.unhide(nil)
+        openWindow?(id: "inbox")
+        NSApp.activate(ignoringOtherApps: true)
+    }
 }
