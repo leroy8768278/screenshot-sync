@@ -293,11 +293,30 @@ final class PhotoSync: ObservableObject {
         var total: Int64? = nil
     }
 
+    struct ManualItem {
+        let item: PhotosPickerItem
+        var resendID: String? = nil
+    }
+
     struct ManualResult {
-        var remaining: [PhotosPickerItem]
+        var remaining: [ManualItem]
         var sent = 0
-        var alreadySent = 0
+        var skippedPhotos: [ManualItem] = []
+        var skippedVideos = 0
         var message: String?
+
+        fileprivate mutating func alreadyDelivered(_ selection: ManualItem) {
+            if selection.resendID != nil {
+                // This specific resend was already acknowledged.
+                sent += 1
+            } else if selection.item.isVideoSelection {
+                skippedVideos += 1
+            } else {
+                // Keep this ID through cancellation or a lost response from the Mac.
+                let id = "ios-\(digest(UUID().uuidString))"
+                skippedPhotos.append(ManualItem(item: selection.item, resendID: id))
+            }
+        }
     }
 
     @Published private(set) var receiver: Receiver?
@@ -553,7 +572,7 @@ final class PhotoSync: ObservableObject {
     }
 
     func sendSelection(
-        _ items: [PhotosPickerItem], to destination: Receiver,
+        _ items: [ManualItem], to destination: Receiver,
         onProgress: @escaping @MainActor @Sendable (ManualUploadProgress) -> Void
     ) async -> ManualResult {
         guard let receiver, receiver.code == destination.code, receiver.displayAddress == destination.displayAddress,
@@ -583,7 +602,8 @@ final class PhotoSync: ObservableObject {
             return ManualResult(remaining: items, message: Self.manualErrorMessage(error))
         }
 
-        for (index, item) in items.enumerated() {
+        for (index, selection) in items.enumerated() {
+            let item = selection.item
             let ordinal = index + 1
             let report: ReceiverClient.UploadProgress = { sent, total in
                 onProgress(ManualUploadProgress(item: ordinal, sent: sent, total: total))
@@ -591,18 +611,18 @@ final class PhotoSync: ObservableObject {
             onProgress(ManualUploadProgress(item: ordinal))
             do {
                 try Task.checkCancellation()
-                let assetID = item.itemIdentifier.map(Self.uploadID)
-                if let assetID, history?.sent.contains(assetID) == true {
-                    result.alreadySent += 1
+                let knownID = selection.resendID ?? item.itemIdentifier.map(Self.uploadID)
+                if let knownID, history?.sent.contains(knownID) == true {
+                    result.alreadyDelivered(selection)
                 } else if item.isVideoSelection {
                     guard let video = try await item.loadTransferable(type: SelectedVideo.self) else {
                         throw SyncIssue.unavailableVideo
                     }
                     let id: String
-                    if let assetID { id = assetID }
+                    if let knownID { id = knownID }
                     else { id = try await video.uploadID() }
                     if history?.sent.contains(id) == true {
-                        result.alreadySent += 1
+                        result.alreadyDelivered(selection)
                     } else {
                         let name = Self.uploadFilename(id: id, timestamp: .now, extension: video.fileExtension)
                         try Task.checkCancellation()
@@ -614,9 +634,9 @@ final class PhotoSync: ObservableObject {
                     guard let image = try await item.loadTransferable(type: ScreenshotData.self) else {
                         throw SyncIssue.unavailableImage
                     }
-                    let id = assetID ?? "ios-\(digest(image.bytes))"
+                    let id = knownID ?? "ios-\(digest(image.bytes))"
                     if history?.sent.contains(id) == true {
-                        result.alreadySent += 1
+                        result.alreadyDelivered(selection)
                     } else {
                         try await upload(image, id: id, timestamp: .now, kind: .photo, to: verified, onProgress: report)
                         result.sent += 1
@@ -628,7 +648,7 @@ final class PhotoSync: ObservableObject {
                     result.message = Self.manualErrorMessage(error)
                     break
                 }
-                result.remaining.append(item)
+                result.remaining.append(selection)
                 if result.message == nil { result.message = error.localizedDescription }
             }
         }

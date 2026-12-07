@@ -613,9 +613,11 @@ private struct ManualSelectionSheet: View {
     @State private var openedPicker = false
     @State private var selection: [PhotosPickerItem] = []
     @State private var remaining: [PhotosPickerItem] = []
+    @State private var skippedPhotos: [PhotoSync.ManualItem] = []
     @State private var transfer: Task<Void, Never>?
     @State private var attemptID: UUID?
     @State private var progress = PhotoSync.ManualUploadProgress(item: 1)
+    @State private var batchCount = 0
     @State private var summary: String?
     @State private var errorMessage: String?
 
@@ -642,6 +644,25 @@ private struct ManualSelectionSheet: View {
                     }
                     if let summary {
                         Label(summary, systemImage: "checkmark.circle").foregroundStyle(RelayStyle.accent)
+                    }
+                    if !skippedPhotos.isEmpty {
+                        HStack(spacing: 8) {
+                            Label("已跳过 \(skippedPhotos.count) 张已发送的图片", systemImage: "checkmark.circle")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Button { send(resending: true) } label: {
+                                Text("再次发送")
+                                    .font(.subheadline.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 44)
+                                    .background(RelayStyle.accent.opacity(0.1), in: Capsule())
+                                    .contentShape(Rectangle())
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(transfer != nil)
+                            .accessibilityIdentifier("resend-skipped-photos")
+                        }
+                        .foregroundStyle(RelayStyle.accent)
                     }
                     if let errorMessage {
                         Label(errorMessage, systemImage: "exclamationmark.circle").font(.subheadline)
@@ -688,6 +709,7 @@ private struct ManualSelectionSheet: View {
             )
             .onChange(of: selection) { _, items in
                 remaining = items
+                skippedPhotos = []
                 summary = nil
                 errorMessage = nil
             }
@@ -703,7 +725,7 @@ private struct ManualSelectionSheet: View {
 
     @ViewBuilder
     private var transferProgress: some View {
-        let position = "第 \(progress.item)/\(remaining.count) 项"
+        let position = "第 \(progress.item)/\(batchCount) 项"
         if let total = progress.total, total > 0, progress.sent < total {
             let sent = ByteCountFormatter.string(fromByteCount: progress.sent, countStyle: .file)
             let size = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
@@ -730,13 +752,14 @@ private struct ManualSelectionSheet: View {
             .compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func send() {
-        guard transfer == nil, !remaining.isEmpty else { return }
-        let items = remaining
+    private func send(resending: Bool = false) {
+        let items = resending ? skippedPhotos : remaining.map { PhotoSync.ManualItem(item: $0) }
+        guard transfer == nil, !items.isEmpty else { return }
         errorMessage = nil
         let attempt = UUID()
         attemptID = attempt
         progress = PhotoSync.ManualUploadProgress(item: 1)
+        batchCount = items.count
         transfer = Task {
             let result = await sync.sendSelection(items, to: destination) { update in
                 guard attemptID == attempt, update.item >= progress.item else { return }
@@ -744,15 +767,20 @@ private struct ManualSelectionSheet: View {
                 progress = update
             }
             attemptID = nil
-            remaining = result.remaining
-            if result.sent > 0 {
-                summary = "已发送 \(result.sent) 项"
-            } else if result.alreadySent > 0 {
-                summary = "已跳过 \(result.alreadySent) 个已发送的项目"
+            if resending {
+                skippedPhotos = result.remaining
+            } else {
+                remaining = result.remaining.map(\.item)
+                skippedPhotos.append(contentsOf: result.skippedPhotos)
             }
+            let notes = [
+                result.sent > 0 ? "已发送 \(result.sent) 项" : nil,
+                result.skippedVideos > 0 ? "已跳过 \(result.skippedVideos) 个已发送的视频" : nil,
+            ].compactMap { $0 }
+            summary = notes.isEmpty ? nil : notes.joined(separator: "，")
             errorMessage = result.message
             transfer = nil
-            if result.sent > 0, result.remaining.isEmpty, result.message == nil { dismiss() }
+            if result.sent > 0, remaining.isEmpty, skippedPhotos.isEmpty, result.message == nil { dismiss() }
         }
     }
 }
