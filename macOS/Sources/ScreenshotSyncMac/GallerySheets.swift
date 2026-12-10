@@ -1,6 +1,7 @@
 import AppKit
 import AVKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ScreenshotPreviewSheet: View {
     private let source: ScreenshotSource?
@@ -14,6 +15,8 @@ struct ScreenshotPreviewSheet: View {
     @State private var pixels: GalleryImage.Pixels?
     @State private var pendingCopy: ImageClipboardRequest?
     @State private var feedback: CopyFeedback?
+    @State private var savingImage = false
+    @State private var saveError: String?
 
     init(model: ReceiverModel, images: [ReceivedScreenshot], index: Int, source: ScreenshotSource?,
          displayOrigin: @escaping (ReceivedScreenshot) -> String) {
@@ -117,6 +120,10 @@ struct ScreenshotPreviewSheet: View {
                         .accessibilityLabel("正在复制图片")
                 }
                 if !image.isVideo {
+                    Button("另存为", action: saveCurrentImage)
+                        .disabled(savingImage)
+                        .help("将当前图片的原文件保存到其他位置")
+                        .accessibilityIdentifier("preview-save-as")
                     Button(action: copyCurrentImage) {
                         Label("复制图片", systemImage: "document.on.document")
                     }
@@ -141,6 +148,14 @@ struct ScreenshotPreviewSheet: View {
             reconcile(with: list[source, default: []])
         }
         .onDisappear { pendingCopy = nil }
+        .alert("无法另存图片", isPresented: Binding(
+            get: { saveError != nil },
+            set: { if !$0 { saveError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(saveError ?? "")
+        }
     }
 
     private func reconcile(with updated: [ReceivedScreenshot]) {
@@ -163,6 +178,31 @@ struct ScreenshotPreviewSheet: View {
         feedback = nil
         pixels = nil
         index = nextIndex
+    }
+
+    private func saveCurrentImage() {
+        let image = images[index]
+        guard !image.isVideo, !savingImage else { return }
+        let panel = NSSavePanel()
+        panel.title = "另存为"
+        panel.nameFieldStringValue = image.url.lastPathComponent
+        if let type = UTType(filenameExtension: image.url.pathExtension) {
+            panel.allowedContentTypes = [type]
+        }
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        savingImage = true
+        Task {
+            defer { savingImage = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try OriginalFileCopy.save(from: image.url, to: destination)
+                }.value
+            } catch {
+                saveError = error.localizedDescription
+            }
+        }
     }
 
     private func copyCurrentImage() {

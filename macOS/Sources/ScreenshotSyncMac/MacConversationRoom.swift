@@ -177,18 +177,7 @@ final class MacConversationRoom: ObservableObject {
             do {
                 try await Task.detached(priority: .userInitiated) {
                     let source = try store.fileURL(for: message, device: device)
-                    let files = FileManager.default
-                    // Stage next to the destination volume so a copy error preserves an existing file.
-                    let temp = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                             appropriateFor: destination, create: true)
-                    defer { try? files.removeItem(at: temp) }
-                    let copy = temp.appendingPathComponent("attachment")
-                    try files.copyItem(at: source, to: copy)
-                    if files.fileExists(atPath: destination.path) {
-                        _ = try files.replaceItemAt(destination, withItemAt: copy)
-                    } else {
-                        try files.moveItem(at: copy, to: destination)
-                    }
+                    try OriginalFileCopy.save(from: source, to: destination)
                 }.value
                 received.insert(message.id)
                 notice = "已保存「\(destination.lastPathComponent)」"
